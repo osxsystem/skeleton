@@ -39,16 +39,19 @@ final class NumberInputUpdateLoopRegressionTests: XCTestCase {
         runMainRunLoop(for: 0.3)
 
         mounted.window.overrideUserInterfaceStyle = .dark
-        runMainRunLoop(for: 0.3)
-        mounted.window.overrideUserInterfaceStyle = .light
-        runMainRunLoop(for: 0.3)
-        let updatesBefore = counter.updates
-        runMainRunLoop(for: 0.5)
+        runMainRunLoop(until: { counter.writesLeft == 0 }, timeout: 2)
 
-        XCTAssertGreaterThanOrEqual(
-            counter.updates - updatesBefore,
-            3,
+        XCTAssertEqual(
+            counter.writesLeft,
+            0,
             "The harness did not reproduce the update loop on this OS, so the field test proves nothing here"
+        )
+        let updatesWhenWritesStopped = counter.updates
+        runMainRunLoop(for: 0.2)
+        XCTAssertLessThanOrEqual(
+            counter.updates - updatesWhenWritesStopped,
+            2,
+            "The looping host kept updating after its writes stopped"
         )
     }
 
@@ -110,8 +113,12 @@ final class NumberInputUpdateLoopRegressionTests: XCTestCase {
     }
 
     private func runMainRunLoop(for interval: TimeInterval) {
-        let deadline = Date(timeIntervalSinceNow: interval)
-        while Date() < deadline {
+        runMainRunLoop(until: { false }, timeout: interval)
+    }
+
+    private func runMainRunLoop(until condition: () -> Bool, timeout: TimeInterval) {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition(), Date() < deadline {
             _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         }
     }
@@ -200,7 +207,9 @@ private final class ObservedItemState: Observable {
 }
 
 private final class UpdateCounter {
+    static let writeBudget = 100
     var updates = 0
+    var writesLeft = writeBudget
 }
 
 private struct ItemRewritingRoot: View {
@@ -213,7 +222,14 @@ private struct ItemRewritingRoot: View {
 }
 
 /// Writes its toolbar item on every update whether or not anything changed, as the field's
-/// `syncToolbar` did before 2.5.0 round 2.
+/// `syncToolbar` did before 2.5.0 round 2, until it has spent ``UpdateCounter/writeBudget`` writes.
+///
+/// The budget is what ends the loop, not a deadline: in the simulator each write invalidates the
+/// hosting view's layout inside the same Core Animation commit that ran the update, so the main
+/// thread never returns to the run loop and a deadline checked between run-loop turns is never
+/// read (2.5.0 round 2 QA: the unbounded control ran 30 minutes at 98% CPU in one commit). A view
+/// that settles writes once or twice per switch; spending the whole budget after one switch is the
+/// loop, and the write that is not made lets the commit finish.
 private struct ItemRewritingView: UIViewRepresentable {
     let colorScheme: ColorScheme
     let counter: UpdateCounter
@@ -226,6 +242,8 @@ private struct ItemRewritingView: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) {
         counter.updates += 1
+        guard counter.writesLeft > 0 else { return }
+        counter.writesLeft -= 1
         context.coordinator.accessibilityLabel = "Done"
     }
 }
