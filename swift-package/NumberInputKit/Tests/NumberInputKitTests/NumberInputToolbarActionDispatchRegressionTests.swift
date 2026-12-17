@@ -171,15 +171,19 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
         XCTAssertNotNil(button(withIdentifier: NumberInputTags.toolbarDone, in: keypad))
     }
 
-    /// The field installs its keypad as `inputView`, and whether iOS then shows it is the keyboard's
-    /// call, not the field's: a connected hardware keyboard, or a test process with no keyboard
-    /// host, leaves it out of every window, so SwiftUI never mounts its toolbar controls. When iOS
-    /// has not shown it, place it the way the keyboard host would, full width at the bottom of the
-    /// window at the height it sized itself to.
+    /// The field installs its keypad as `inputView`, and where and how wide iOS shows it is the
+    /// keyboard host's call, not the field's. A connected hardware keyboard leaves it out of every
+    /// window, and the simulator's test process shows it in a keyboard window that gives it no width
+    /// (QA measured `(0, 0, 0, 268)`), so its toolbar lays out around x = 0. The keypad takes its
+    /// width from its host by design, as a device's keyboard host gives it the screen's. When iOS
+    /// has not given it a width, place it the way that host would, full width at the bottom of the
+    /// test's device-sized window at the height it sized itself to, and lay it out before measuring.
     private func presentedKeypad(_ harness: Harness) throws -> NumberInputKeypadView {
         let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
-        if keypad.window == nil {
+        keypad.window?.layoutIfNeeded()
+        if keypad.window == nil || keypad.bounds.width < 1 {
             let bounds = harness.window.bounds
+            keypad.translatesAutoresizingMaskIntoConstraints = true
             keypad.frame = CGRect(
                 x: 0,
                 y: bounds.height - keypad.frame.height,
@@ -188,10 +192,14 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
             )
             harness.window.addSubview(keypad)
         }
-        waitUntil("the keypad toolbar mounts") {
+        waitUntil("the keypad toolbar mounts at its host's width") {
+            keypad.window?.layoutIfNeeded()
             keypad.layoutIfNeeded()
-            return self.button(withIdentifier: NumberInputTags.toolbarDone, in: keypad) != nil
+            return keypad.bounds.width >= 1
+                && self.button(withIdentifier: NumberInputTags.toolbarDone, in: keypad) != nil
         }
+        drainMainRunLoop()
+        keypad.layoutIfNeeded()
         return keypad
     }
 
