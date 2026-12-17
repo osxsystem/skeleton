@@ -1,7 +1,7 @@
 # NumberInputKit
 
 NumberInputKit is a pure-Swift numeric input for SwiftUI and UIKit.
-It provides live locale-aware grouping, fixed fractional digits, optional negative values, a system decimal keyboard, and an opt-in built-in keypad.
+It provides live locale-aware grouping, a fraction cap with an optional minimum width, optional negative values, a binding to a `Double` or to exact decimal text, a system decimal keyboard, and an opt-in built-in keypad.
 
 | | |
 |---|---|
@@ -25,7 +25,7 @@ Consumers use that repository because SwiftPM requires `Package.swift` at the de
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/osxsystem/NumberInputKit.git", from: "2.4.0")
+    .package(url: "https://github.com/osxsystem/NumberInputKit.git", from: "2.5.0")
 ],
 targets: [
     .target(
@@ -77,6 +77,41 @@ struct AmountEntry: View {
 The field applies fixed fractional digits when editing ends.
 External binding changes update an idle field but do not replace an edit in progress.
 
+## Bind exact decimal text
+
+Bind `text` instead of `value` when the number is stored as an exact decimal, such as a price.
+A `Double` holds about 15 significant digits, so a value-bound field turns `999999999999.999999` into `1000000000000.000000` when editing ends.
+A text-bound field never sends the typed text through a `Double`.
+
+```swift
+struct UnitCostEntry: View {
+    @State private var unitCost = "2.5"
+
+    var body: some View {
+        NumberInputField(
+            text: $unitCost,
+            config: NumberInputConfig(
+                significantDigits: 6,
+                locale: "en-US",
+                allowNegative: false,
+                minimumFractionDigits: 2
+            )
+        )
+    }
+}
+// Done leaves "2.50"; "999999999999.999999" and "0.0825" stay exactly as typed.
+```
+
+The text is canonical: no grouping, and the locale's decimal separator.
+`text` changes after each accepted edit and again when editing ends.
+Ending an edit drops a trailing separator (`12.` becomes `12`), adds a leading zero (`.5` becomes `0.5`), pads the fraction to `minimumFractionDigits`, and keeps every typed digit.
+
+The bound text opens as given, even with more fraction digits than `significantDigits` allows.
+The cap applies to keystrokes, so a further digit is refused and deleting still works.
+A minus is accepted only as the first character and only when `allowNegative` is `true`; deleting characters is always accepted, so a negative seed in an unsigned field can still be erased.
+Grouping while typing, the decimal-key translation, and paste resolution work as in the value-bound field.
+To hold the state yourself, create `NumberInputState(initialText:config:)` and push parent changes with `syncExternalText(_:)`.
+
 ## Opt in to the built-in keypad
 
 Set `useBuiltInKeypad` to `true` for the package keypad.
@@ -120,7 +155,8 @@ The system-keyboard toolbar stays native and ignores this content.
 
 `NumberInputConfig` owns behavior:
 
-- `significantDigits`: fixed fractional digits in `0...9`; `0` disables decimals.
+- `significantDigits`: the most fractional digits in `0...9`; `0` disables decimals. A value-bound field also formats to this width, rounded half-to-even.
+- `minimumFractionDigits`: the fewest fractional digits a commit leaves, in `0...significantDigits`. With `significantDigits` 6 and a minimum of 2, `2.5` commits as `2.50` instead of `2.500000`. A value-bound field trims its formatter's trailing zeros down to the minimum; a text-bound field pads the typed text up to it. `nil`, the default, keeps the fixed width of `significantDigits`.
 - `locale`: BCP-47 locale identifier used for parsing and separators.
 - `allowNegative`: controls negative input and sign-control visibility.
 - `placeholder`: text shown for an empty value.
@@ -137,7 +173,7 @@ Unset keypad and toolbar colors resolve for light or dark appearance.
 
 ## Public types
 
-- `NumberInputField` renders the iOS field.
+- `NumberInputField` renders the iOS field, bound to `value: Binding<Double?>` or `text: Binding<String>`.
 - `NumberInputConfig` defines input behavior.
 - `NumberInputAccessibilityStrings` defines localizable VoiceOver copy without changing the parity configuration.
 - `NumberInputStyle` and its nested style types define appearance.

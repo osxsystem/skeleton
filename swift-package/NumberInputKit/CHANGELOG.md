@@ -10,6 +10,30 @@ Each entry will call them out under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+## [2.5.0] - Unreleased
+
+A field bound to a `Double` behaves as in 2.4.0, except for the keypad fix below.
+
+### Added
+
+- `NumberInputField(text:)`, a binding to canonical decimal text. The commit
+  never goes through a `Double`: it drops a trailing separator, adds a leading
+  zero, pads to `minimumFractionDigits` and keeps every typed digit, so
+  `999999999999.999999` and `0.0825` survive Done. The bound text opens as
+  given, even past `significantDigits`; the cap applies to keystrokes, and
+  deleting always works. A minus is accepted only first and only when negatives
+  are allowed.
+- `NumberInputState(initialText:config:)` and `syncExternalText(_:)` for a
+  hoisted text-bound state.
+- `NumberInputConfig.minimumFractionDigits`, `0...significantDigits`. A
+  value-bound field trims its formatter's zeros down to it (`2.50`, not
+  `2.500000`). `nil` keeps the 2.4.0 fixed width.
+
+### Fixed
+
+- The built-in keypad replaces a loaded or committed zero with the first digit
+  instead of extending it (`0.00` then 3 reads `3`), as number-input 2.4.1 does.
+
 ## [2.4.0] - 2026-09-03
 
 ### Added
@@ -75,6 +99,7 @@ from the KMP skeleton repo. No dependency on Kotlin/Native or `SkeletonKit.xcfra
 
 - iOS 16+
 
-[Unreleased]: https://github.com/osxsystem/NumberInputKit/compare/2.4.0...HEAD
+[Unreleased]: https://github.com/osxsystem/NumberInputKit/compare/2.5.0...HEAD
+[2.5.0]: https://github.com/osxsystem/NumberInputKit/compare/2.4.0...2.5.0
 [2.4.0]: https://github.com/osxsystem/NumberInputKit/compare/0.1.0...2.4.0
 [0.1.0]: https://github.com/osxsystem/NumberInputKit/releases/tag/0.1.0
