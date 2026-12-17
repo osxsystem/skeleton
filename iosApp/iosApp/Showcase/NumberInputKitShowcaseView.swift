@@ -7,6 +7,10 @@ struct NumberInputKitShowcaseView: View {
     @State private var viVnValue: Double? = 1234.5
     @State private var deDeValue: Double? = 1234.5
     @State private var unsignedValue: Double? = 42.0
+    @State private var unitCostText = ""
+    @State private var minimumUsdText = ""
+    @State private var minimumVndText = ""
+    @State private var keypadZeroText = "0"
     @State private var logText = ""
     @State private var showLog = false
     @Environment(\.appTheme) private var theme
@@ -70,6 +74,56 @@ struct NumberInputKitShowcaseView: View {
                         )
                     ))
 
+                Text("Text-bound fields (2.5.0)")
+                    .font(theme.typography.labelSmall)
+                    .foregroundStyle(.secondary)
+
+                row(label: "Unit cost, text, en-US, max 6, min 2, text = \(quoted(unitCostText))",
+                    field: NumberInputField(
+                        text: $unitCostText,
+                        config: NumberInputConfig(
+                            significantDigits: 6,
+                            locale: "en-US",
+                            allowNegative: false,
+                            placeholder: "Unit cost (USD)",
+                            minimumFractionDigits: 2
+                        )
+                    ))
+                row(label: "Minimum, text, en-US, max 2, min 2, text = \(quoted(minimumUsdText))",
+                    field: NumberInputField(
+                        text: $minimumUsdText,
+                        config: NumberInputConfig(
+                            significantDigits: 2,
+                            locale: "en-US",
+                            allowNegative: false,
+                            placeholder: "Minimum (USD)",
+                            minimumFractionDigits: 2
+                        )
+                    ))
+                row(label: "Minimum, text, en-US, max 0, min 0, text = \(quoted(minimumVndText))",
+                    field: NumberInputField(
+                        text: $minimumVndText,
+                        config: NumberInputConfig(
+                            significantDigits: 0,
+                            locale: "en-US",
+                            allowNegative: false,
+                            placeholder: "Minimum (VND)",
+                            minimumFractionDigits: 0
+                        )
+                    ))
+                row(label: "Keypad, text, en-US, max 4, seed 0, text = \(quoted(keypadZeroText))",
+                    field: NumberInputField(
+                        text: $keypadZeroText,
+                        config: NumberInputConfig(
+                            significantDigits: 4,
+                            locale: "en-US",
+                            allowNegative: false,
+                            placeholder: "Weight",
+                            useBuiltInKeypad: true,
+                            minimumFractionDigits: 0
+                        )
+                    ))
+
                 HStack(spacing: theme.spacing.lg) {
                     Button("Reset all") {
                         usdValue = nil
@@ -77,6 +131,10 @@ struct NumberInputKitShowcaseView: View {
                         viVnValue = 1234.5
                         deDeValue = 1234.5
                         unsignedValue = 42.0
+                        unitCostText = ""
+                        minimumUsdText = ""
+                        minimumVndText = ""
+                        keypadZeroText = "0"
                     }
                     Button("Log") {
                         logText = buildLog()
@@ -103,6 +161,10 @@ struct NumberInputKitShowcaseView: View {
             describe("vi-VN", viVnValue),
             describe("de-DE", deDeValue),
             describe("en-US unsigned", unsignedValue),
+            "Unit cost text: \(quoted(unitCostText))",
+            "Minimum USD text: \(quoted(minimumUsdText))",
+            "Minimum VND text: \(quoted(minimumVndText))",
+            "Keypad text: \(quoted(keypadZeroText))",
         ].joined(separator: "\n")
     }
 
@@ -123,6 +185,8 @@ struct NumberInputKitShowcaseView: View {
             field
         }
     }
+
+    private func quoted(_ text: String) -> String { "\"\(text)\"" }
 
     private func format(_ v: Double?) -> String {
         v.map { String($0) } ?? "nil"
