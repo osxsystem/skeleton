@@ -316,18 +316,25 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         host.view.backgroundColor = .white
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        waitForNextMainTurn()
+        var inkBounds: CGRect?
+        waitUntil("the key's glyph is drawn") {
+            inkBounds = self.darkPixelBounds(in: host.view)
+            return inkBounds != nil
+        }
+        if inkBounds == nil { XCTFail("Rendered key had no visible glyph") }
 
         let result = RenderedKey(
             viewSize: host.view.bounds.size,
-            inkBounds: darkPixelBounds(in: host.view)
+            inkBounds: inkBounds ?? .zero
         )
         window.isHidden = true
         window.rootViewController = nil
         return result
     }
 
-    private func darkPixelBounds(in view: UIView) -> CGRect {
+    /// Reads what the window shows. `layer.render(in:)` returned no SwiftUI glyph on the iOS
+    /// simulator, so the key read as blank there while it drew on screen.
+    private func darkPixelBounds(in view: UIView) -> CGRect? {
         let width = Int(view.bounds.width)
         let height = Int(view.bounds.height)
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
@@ -342,11 +349,15 @@ final class NumberInputDynamicTypeTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             XCTFail("Could not create rendered-key bitmap")
-            return .zero
+            return nil
         }
         context.setFillColor(UIColor.white.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        view.layer.render(in: context)
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        view.drawHierarchy(in: CGRect(x: 0, y: 0, width: width, height: height), afterScreenUpdates: true)
+        UIGraphicsPopContext()
 
         var minimumX = width
         var minimumY = height
@@ -366,10 +377,7 @@ final class NumberInputDynamicTypeTests: XCTestCase {
                 }
             }
         }
-        guard maximumX >= minimumX, maximumY >= minimumY else {
-            XCTFail("Rendered key had no visible glyph")
-            return .zero
-        }
+        guard maximumX >= minimumX, maximumY >= minimumY else { return nil }
         return CGRect(
             x: minimumX,
             y: minimumY,
@@ -388,12 +396,6 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         allButtons(in: view).filter {
             $0.accessibilityIdentifier?.hasPrefix("numberInput.toolbar.") == true
         }
-    }
-
-    private func waitForNextMainTurn() {
-        var completed = false
-        DispatchQueue.main.async { completed = true }
-        waitUntil("next main run-loop turn") { completed }
     }
 
     private func waitUntil(

@@ -48,7 +48,7 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
         XCTAssertTrue(harness.textField.becomeFirstResponder())
         drainMainRunLoop()
 
-        let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
+        let keypad = try presentedKeypad(harness)
 
         for identifier in [
             NumberInputTags.toolbarPrevious,
@@ -99,7 +99,7 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
         XCTAssertTrue(harness.textField.becomeFirstResponder())
         drainMainRunLoop()
 
-        let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
+        let keypad = try presentedKeypad(harness)
         XCTAssertLessThan(keypad.bounds.height, UIScreen.main.bounds.height / 2)
         for identifier in [
             NumberInputTags.toolbarPrevious,
@@ -154,7 +154,7 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
         XCTAssertTrue(harness.textField.becomeFirstResponder())
         drainMainRunLoop()
 
-        let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
+        let keypad = try presentedKeypad(harness)
         XCTAssertNil(button(withIdentifier: NumberInputTags.toolbarSign, in: keypad))
     }
 
@@ -165,10 +165,42 @@ final class NumberInputToolbarActionDispatchRegressionTests: XCTestCase {
         XCTAssertTrue(harness.textField.becomeFirstResponder())
         drainMainRunLoop()
 
-        let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
+        let keypad = try presentedKeypad(harness)
         XCTAssertNil(button(withIdentifier: NumberInputTags.toolbarPrevious, in: keypad))
         XCTAssertNil(button(withIdentifier: NumberInputTags.toolbarNext, in: keypad))
         XCTAssertNotNil(button(withIdentifier: NumberInputTags.toolbarDone, in: keypad))
+    }
+
+    /// The field installs its keypad as `inputView`, and whether iOS then shows it is the keyboard's
+    /// call, not the field's: a connected hardware keyboard, or a test process with no keyboard
+    /// host, leaves it out of every window, so SwiftUI never mounts its toolbar controls. When iOS
+    /// has not shown it, place it the way the keyboard host would, full width at the bottom of the
+    /// window at the height it sized itself to.
+    private func presentedKeypad(_ harness: Harness) throws -> NumberInputKeypadView {
+        let keypad = try XCTUnwrap(harness.textField.inputView as? NumberInputKeypadView)
+        if keypad.window == nil {
+            let bounds = harness.window.bounds
+            keypad.frame = CGRect(
+                x: 0,
+                y: bounds.height - keypad.frame.height,
+                width: bounds.width,
+                height: keypad.frame.height
+            )
+            harness.window.addSubview(keypad)
+        }
+        waitUntil("the keypad toolbar mounts") {
+            keypad.layoutIfNeeded()
+            return self.button(withIdentifier: NumberInputTags.toolbarDone, in: keypad) != nil
+        }
+        return keypad
+    }
+
+    private func waitUntil(_ description: String, timeout: TimeInterval = 2, condition: () -> Bool) {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition(), Date() < deadline {
+            _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for \(description)")
     }
 
     private func activate(_ identifier: String, in root: UIView) throws {
