@@ -41,6 +41,15 @@ A field bound to a `Double` behaves as in 2.4.0, except for the keypad fix below
   after a switch to dark that kept SwiftUI's layout and the field updating each
   other at over 100% CPU. The insets now invalidate the size only when they
   change.
+- An appearance change after an edit no longer spins the main thread either.
+  Every refresh of the field rewrote its toolbar's labels, colours and enabled
+  states. With VoiceOver or UI automation running on iOS 27, setting a toolbar
+  item's label schedules another SwiftUI refresh even when the label is
+  unchanged, so the field and SwiftUI refreshed each other at over 100% CPU.
+  The field, its toolbar and the keypad's controls now write only what changed,
+  and the keypad is rebuilt only when its style, width or Previous and Next
+  change, or when it has a leading accessory. 2.4.0 writes its toolbar the same
+  way.
 
 ## [2.4.0] - 2026-09-03
 
