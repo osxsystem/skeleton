@@ -5,8 +5,12 @@ import UIKit
 
 /// UIKit-backed field used at the SwiftUI boundary. Its coordinator owns the input views so neither
 /// the native toolbar nor the hosted keypad is rebuilt as SwiftUI refreshes the representable.
+///
+/// `state` is observed, not merely held: SwiftUI calls `updateUIView` only when one of the
+/// representable's inputs changes, so a held reference let a parent's push reach the state and never
+/// the `UITextField` (2.5.0 round 1).
 struct NumberInputUITextField: UIViewRepresentable {
-    let state: NumberInputState
+    @ObservedObject var state: NumberInputState
     let binding: NumberInputBinding
     @Binding var focused: Bool
     let style: NumberInputStyle
@@ -350,9 +354,16 @@ struct NumberInputUITextField: UIViewRepresentable {
 
 /// A text field whose content insets are part of its intrinsic size rather than SwiftUI decoration.
 /// Keeping them inside UIKit gives editing text and placeholder exactly the same geometry.
+///
+/// Only a change of the insets invalidates the intrinsic size. Every `updateUIView` assigns them, and
+/// an invalidation on each assignment fed SwiftUI's layout back into another update: an appearance
+/// change spun the main thread at over 100% CPU (2.5.0 round 1).
 final class NumberInputNativeTextField: UITextField {
     var contentInsets: UIEdgeInsets = .zero {
-        didSet { invalidateIntrinsicContentSize() }
+        didSet {
+            guard contentInsets != oldValue else { return }
+            invalidateIntrinsicContentSize()
+        }
     }
 
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: contentInsets) }

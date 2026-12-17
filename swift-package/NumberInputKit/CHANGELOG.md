@@ -33,6 +33,14 @@ A field bound to a `Double` behaves as in 2.4.0, except for the keypad fix below
 
 - The built-in keypad replaces a loaded or committed zero with the first digit
   instead of extending it (`0.00` then 3 reads `3`), as number-input 2.4.1 does.
+- A value or text the parent sets while the field is idle now shows in the
+  field. It reached the field's state but not the `UITextField`, which kept the
+  old text until some other update; 2.4.0 has the same fault for `value`.
+- An appearance change no longer spins the main thread. Every refresh of the
+  field reassigned its content insets and invalidated its intrinsic size, and
+  after a switch to dark that kept SwiftUI's layout and the field updating each
+  other at over 100% CPU. The insets now invalidate the size only when they
+  change.
 
 ## [2.4.0] - 2026-09-03
 

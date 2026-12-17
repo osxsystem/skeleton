@@ -76,6 +76,31 @@ final class NumberInputUIKitPresentationAndBindingRegressionTests: XCTestCase {
 
     }
 
+    func testAParentValueLandsInTheFieldWhileIdle() {
+        let model = ValueModel(12.5)
+        let host = UIHostingController(rootView: ValueBoundRoot(model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        waitForNextMainQueueTurn()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            waitForNextMainQueueTurn()
+        }
+        guard let textField = findTextField(in: host.view) else {
+            XCTFail("NumberInputField did not install its UIKit text field")
+            return
+        }
+        XCTAssertEqual(textField.text, "12.50")
+
+        model.value = 38.5
+        waitForNextMainQueueTurn()
+
+        XCTAssertEqual(textField.text, "38.50")
+    }
+
     private func mountField(useBuiltInKeypad: Bool) -> Harness {
         let value = ValueBox()
         let field = NumberInputField(
@@ -129,6 +154,23 @@ final class NumberInputUIKitPresentationAndBindingRegressionTests: XCTestCase {
 
 private final class ValueBox {
     var value: Double?
+}
+
+private final class ValueModel: ObservableObject {
+    @Published var value: Double?
+
+    init(_ value: Double?) { self.value = value }
+}
+
+private struct ValueBoundRoot: View {
+    @ObservedObject var model: ValueModel
+
+    var body: some View {
+        NumberInputField(
+            value: $model.value,
+            config: NumberInputConfig(significantDigits: 2, locale: "en-US")
+        )
+    }
 }
 
 @MainActor
