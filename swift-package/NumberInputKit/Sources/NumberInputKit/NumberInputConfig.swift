@@ -5,8 +5,9 @@ import Foundation
 /// Mirrors `NumberInputConfig` in the Compose `number-input` library, field for field.
 public struct NumberInputConfig: Equatable {
 
-    /// Fixed digits after the decimal point, padded with trailing zeros and rounded half-to-even.
-    /// `0` makes the field integer-only and rejects the decimal separator outright. Range `0...9`.
+    /// The most digits a person may type after the decimal point. A value-bound field also formats
+    /// to this many, rounded half-to-even. `0` makes the field integer-only and rejects the decimal
+    /// separator outright. Range `0...9`.
     public let significantDigits: Int
 
     /// BCP-47 language tag used for separators and parsing.
@@ -40,17 +41,29 @@ public struct NumberInputConfig: Equatable {
     /// buzz rather than feedback.
     public let keypadHaptics: Bool
 
+    /// The fewest fraction digits a commit leaves, padding with zeros: with `2`, `2.5` commits as
+    /// `2.50` and `0.0825` stays `0.0825`. A value-bound field trims the zeros its formatter wrote
+    /// past this minimum; a text-bound field pads the typed text and never removes a typed digit.
+    /// `nil`, the default, means `significantDigits`, the fixed width 2.4.0 always wrote. Range
+    /// `0...significantDigits`.
+    public let minimumFractionDigits: Int?
+
     public init(
         significantDigits: Int = 3,
         locale: String = "en-US",
         allowNegative: Bool = true,
         placeholder: String = "",
         useBuiltInKeypad: Bool = false,
-        keypadHaptics: Bool = true
+        keypadHaptics: Bool = true,
+        minimumFractionDigits: Int? = nil
     ) {
         precondition(
             (0...9).contains(significantDigits),
             "significantDigits must be in 0...9, got \(significantDigits)"
+        )
+        precondition(
+            minimumFractionDigits.map { (0...significantDigits).contains($0) } ?? true,
+            "minimumFractionDigits must be in 0...\(significantDigits), got \(String(describing: minimumFractionDigits))"
         )
         self.significantDigits = significantDigits
         self.locale = locale
@@ -58,5 +71,8 @@ public struct NumberInputConfig: Equatable {
         self.placeholder = placeholder
         self.useBuiltInKeypad = useBuiltInKeypad
         self.keypadHaptics = keypadHaptics
+        self.minimumFractionDigits = minimumFractionDigits
     }
+
+    var committedFractionDigits: Int { minimumFractionDigits ?? significantDigits }
 }
