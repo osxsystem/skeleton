@@ -5,9 +5,13 @@ import UIKit
 
 /// UIKit-backed field used at the SwiftUI boundary. Its coordinator owns the input views so neither
 /// the native toolbar nor the hosted keypad is rebuilt as SwiftUI refreshes the representable.
+///
+/// `state` is observed, not merely held: SwiftUI calls `updateUIView` only when one of the
+/// representable's inputs changes, so a held reference let a parent's push reach the state and never
+/// the `UITextField` (2.5.0 round 1).
 struct NumberInputUITextField: UIViewRepresentable {
-    let state: NumberInputState
-    @Binding var value: Double?
+    @ObservedObject var state: NumberInputState
+    let binding: NumberInputBinding
     @Binding var focused: Bool
     let style: NumberInputStyle
     let isEnabled: Bool
@@ -25,19 +29,46 @@ struct NumberInputUITextField: UIViewRepresentable {
             action: #selector(Coordinator.textChanged(_:)),
             for: .editingChanged
         )
+        textField.keyboardType = .decimalPad
+        textField.adjustsFontForContentSizeCategory = true
+        textField.accessibilityIdentifier = NumberInputTags.field
         context.coordinator.textField = textField
-        context.coordinator.configure(textField)
+        context.coordinator.configure(textField, for: appearance(in: context.environment))
         context.coordinator.installInputViews(on: textField)
         return textField
     }
 
     func updateUIView(_ uiView: NumberInputNativeTextField, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.configure(uiView)
+        context.coordinator.configure(uiView, for: appearance(in: context.environment))
         context.coordinator.installInputViews(on: uiView)
         context.coordinator.renderState(in: uiView)
 
         context.coordinator.requestFocusUpdate(focused && isEnabled, for: uiView)
+    }
+
+    private func appearance(in environment: EnvironmentValues) -> Appearance {
+        Appearance(
+            style: style,
+            isEnabled: isEnabled,
+            placeholder: state.config.placeholder,
+            colorScheme: environment.colorScheme,
+            contrast: environment.colorSchemeContrast,
+            layoutDirection: environment.layoutDirection,
+            dynamicTypeSize: environment.dynamicTypeSize
+        )
+    }
+
+    /// Everything the field's own look is drawn from, the appearance traits included because a
+    /// layer's `CGColor` and the placeholder's font are resolved once, when they are assigned.
+    struct Appearance: Equatable {
+        let style: NumberInputStyle
+        let isEnabled: Bool
+        let placeholder: String
+        let colorScheme: ColorScheme
+        let contrast: ColorSchemeContrast
+        let layoutDirection: LayoutDirection
+        let dynamicTypeSize: DynamicTypeSize
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
@@ -49,48 +80,54 @@ struct NumberInputUITextField: UIViewRepresentable {
         private var signItem: UIBarButtonItem?
         private var doneItem: UIBarButtonItem?
         private var keypadView: NumberInputKeypadView?
-        private var valueSubscription: AnyCancellable?
+        private var bindingSubscriptions: [AnyCancellable] = []
         private var pendingFocusUpdate: Bool?
+        private var appliedAppearance = NumberInputLastApplied<Appearance>()
+        private var appliedToolbarStyle = NumberInputLastApplied<NumberInputToolbarStyle>()
+        private var appliedClearEnabled = NumberInputLastApplied<Bool>()
+        private var appliedSignEnabled = NumberInputLastApplied<Bool>()
 
         init(_ parent: NumberInputUITextField) {
             self.parent = parent
             super.init()
-            valueSubscription = parent.state.$value
-                .dropFirst()
-                .sink { [weak self] newValue in
-                    guard let self, self.parent.value != newValue else { return }
-                    self.parent.value = newValue
-                }
+            bindingSubscriptions = [
+                parent.state.$value
+                    .dropFirst()
+                    .sink { [weak self] newValue in self?.parent.binding.publish(value: newValue) },
+                parent.state.$rawText
+                    .dropFirst()
+                    .sink { [weak self] newText in self?.parent.binding.publish(text: newText) }
+            ]
         }
 
-        func configure(_ textField: NumberInputNativeTextField) {
-            textField.keyboardType = .decimalPad
-            textField.isEnabled = parent.isEnabled
-            textField.alpha = parent.isEnabled ? 1 : parent.style.disabledAlpha
-            textField.adjustsFontForContentSizeCategory = true
-            textField.font = Self.scaledFont(for: parent.style)
-            textField.textAlignment = Self.textAlignment(parent.style.textAlign, in: textField)
-            textField.textColor = UIColor(parent.style.textColor)
-            textField.tintColor = UIColor(parent.style.cursorColor)
-            textField.backgroundColor = UIColor(parent.style.backgroundColor)
-            textField.contentInsets = UIEdgeInsets(
-                top: parent.style.contentPadding.top,
-                left: parent.style.contentPadding.leading,
-                bottom: parent.style.contentPadding.bottom,
-                right: parent.style.contentPadding.trailing
-            )
-            textField.layer.borderColor = UIColor(parent.style.borderColor).cgColor
-            textField.layer.borderWidth = parent.style.borderWidth
-            textField.layer.cornerRadius = parent.style.cornerRadius
-            textField.layer.masksToBounds = parent.style.cornerRadius > 0
-            textField.attributedPlaceholder = NSAttributedString(
-                string: parent.state.config.placeholder,
-                attributes: [
-                    .foregroundColor: UIColor(parent.style.placeholderColor),
-                    .font: textField.font as Any
-                ]
-            )
-            textField.accessibilityIdentifier = NumberInputTags.field
+        func configure(_ textField: NumberInputNativeTextField, for appearance: Appearance) {
+            appliedAppearance.apply(appearance) { appearance in
+                let style = appearance.style
+                textField.isEnabled = appearance.isEnabled
+                textField.alpha = appearance.isEnabled ? 1 : style.disabledAlpha
+                textField.font = Self.scaledFont(for: style)
+                textField.textAlignment = Self.textAlignment(style.textAlign, in: appearance.layoutDirection)
+                textField.textColor = UIColor(style.textColor)
+                textField.tintColor = UIColor(style.cursorColor)
+                textField.backgroundColor = UIColor(style.backgroundColor)
+                textField.contentInsets = UIEdgeInsets(
+                    top: style.contentPadding.top,
+                    left: style.contentPadding.leading,
+                    bottom: style.contentPadding.bottom,
+                    right: style.contentPadding.trailing
+                )
+                textField.layer.borderColor = UIColor(style.borderColor).cgColor
+                textField.layer.borderWidth = style.borderWidth
+                textField.layer.cornerRadius = style.cornerRadius
+                textField.layer.masksToBounds = style.cornerRadius > 0
+                textField.attributedPlaceholder = NSAttributedString(
+                    string: appearance.placeholder,
+                    attributes: [
+                        .foregroundColor: UIColor(style.placeholderColor),
+                        .font: textField.font as Any
+                    ]
+                )
+            }
         }
 
         func requestFocusUpdate(_ shouldFocus: Bool, for textField: NumberInputNativeTextField) {
@@ -159,16 +196,20 @@ struct NumberInputUITextField: UIViewRepresentable {
                 }
 
                 let inputChanged = textField.inputView !== keypad || textField.inputAccessoryView != nil
-                textField.inputView = keypad
-                textField.inputAccessoryView = nil
+                if inputChanged {
+                    textField.inputView = keypad
+                    textField.inputAccessoryView = nil
+                }
                 if textField.isFirstResponder, inputChanged || sizingChanged {
                     textField.reloadInputViews()
                 }
             } else {
                 let nativeToolbar = toolbar ?? makeToolbar()
                 let inputChanged = textField.inputView != nil || textField.inputAccessoryView !== nativeToolbar
-                textField.inputView = nil
-                textField.inputAccessoryView = nativeToolbar
+                if inputChanged {
+                    textField.inputView = nil
+                    textField.inputAccessoryView = nativeToolbar
+                }
                 syncToolbar()
                 if textField.isFirstResponder, inputChanged { textField.reloadInputViews() }
             }
@@ -263,24 +304,23 @@ struct NumberInputUITextField: UIViewRepresentable {
         }
 
         private func syncToolbar() {
-            guard let toolbar else { return }
-            let toolbarStyle = parent.style.toolbar
-            toolbar.barTintColor = toolbarStyle.backgroundColor.map(UIColor.init)
-            toolbar.tintColor = toolbarStyle.tint.map(UIColor.init)
-
-            clearItem?.title = toolbarStyle.clearLabel
-            clearItem?.accessibilityLabel = toolbarStyle.clearLabel
-            clearItem?.isEnabled = parent.state.clearEnabled
-            clearItem?.tintColor = toolbarStyle.tint.map(UIColor.init)
-
-            signItem?.title = toolbarStyle.signLabel
-            signItem?.accessibilityLabel = toolbarStyle.signLabel
-            signItem?.isEnabled = parent.state.signEnabled
-            signItem?.tintColor = toolbarStyle.tint.map(UIColor.init)
-
-            doneItem?.title = toolbarStyle.doneLabel
-            doneItem?.accessibilityLabel = toolbarStyle.doneLabel
-            doneItem?.tintColor = toolbarStyle.tint.map(UIColor.init)
+            guard let toolbar, let clearItem, let signItem, let doneItem else { return }
+            appliedToolbarStyle.apply(parent.style.toolbar) { toolbarStyle in
+                let tint = toolbarStyle.tint.map(UIColor.init)
+                toolbar.barTintColor = toolbarStyle.backgroundColor.map(UIColor.init)
+                toolbar.tintColor = tint
+                for (item, label) in [
+                    (clearItem, toolbarStyle.clearLabel),
+                    (signItem, toolbarStyle.signLabel),
+                    (doneItem, toolbarStyle.doneLabel)
+                ] {
+                    item.title = label
+                    item.accessibilityLabel = label
+                    item.tintColor = tint
+                }
+            }
+            appliedClearEnabled.apply(parent.state.clearEnabled) { clearItem.isEnabled = $0 }
+            appliedSignEnabled.apply(parent.state.signEnabled) { signItem.isEnabled = $0 }
         }
 
         @objc private func clearPressed() {
@@ -331,16 +371,14 @@ struct NumberInputUITextField: UIViewRepresentable {
 
         private static func textAlignment(
             _ alignment: NumberInputTextAlign,
-            in textField: UITextField
+            in direction: LayoutDirection
         ) -> NSTextAlignment {
             switch alignment {
             case .center: return .center
             case .left: return .left
             case .right: return .right
-            case .start:
-                return textField.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
-            case .end:
-                return textField.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .left : .right
+            case .start: return direction == .rightToLeft ? .right : .left
+            case .end: return direction == .rightToLeft ? .left : .right
             }
         }
     }
@@ -348,9 +386,16 @@ struct NumberInputUITextField: UIViewRepresentable {
 
 /// A text field whose content insets are part of its intrinsic size rather than SwiftUI decoration.
 /// Keeping them inside UIKit gives editing text and placeholder exactly the same geometry.
+///
+/// Only a change of the insets invalidates the intrinsic size. Every `updateUIView` assigns them, and
+/// an invalidation on each assignment fed SwiftUI's layout back into another update: an appearance
+/// change spun the main thread at over 100% CPU (2.5.0 round 1).
 final class NumberInputNativeTextField: UITextField {
     var contentInsets: UIEdgeInsets = .zero {
-        didSet { invalidateIntrinsicContentSize() }
+        didSet {
+            guard contentInsets != oldValue else { return }
+            invalidateIntrinsicContentSize()
+        }
     }
 
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.inset(by: contentInsets) }
@@ -419,6 +464,11 @@ final class NumberInputKeypadView: UIInputView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// Returns whether the keypad's fitting size changed and the first responder should reload it.
+    ///
+    /// The hosted root is rebuilt only when something it is built from changed. The previous and
+    /// next closures it holds call through the coordinator's current parent, so only their presence
+    /// matters. An accessory is an `AnyView`, which has no equality, so a supplied one is re-hosted
+    /// on every update to keep consumer content current.
     @discardableResult
     func update(
         style: NumberInputStyle,
@@ -430,6 +480,7 @@ final class NumberInputKeypadView: UIInputView {
         let styleChanged = self.style != style
         let navigationChanged = (self.onPrevious == nil) != (onPrevious == nil)
             || (self.onNext == nil) != (onNext == nil)
+        let accessoryMayHaveChanged = self.leadingAccessory != nil || leadingAccessory != nil
         self.style = style
         self.leadingAccessory = leadingAccessory
         self.onPrevious = onPrevious
@@ -437,12 +488,15 @@ final class NumberInputKeypadView: UIInputView {
         let nextHostWidth = hostWidth ?? 0
         let hostWidthChanged = nextHostWidth > 0 && abs(self.hostWidth - nextHostWidth) > 0.5
         if hostWidthChanged { self.hostWidth = nextHostWidth }
-        rebuildRoot()
-        if styleChanged || navigationChanged || hostWidthChanged {
+        let sizingChanged = styleChanged || navigationChanged || hostWidthChanged
+        if sizingChanged || accessoryMayHaveChanged {
+            rebuildRoot()
+        }
+        if sizingChanged {
             invalidateIntrinsicContentSize()
             synchronizeFrameHeight()
         }
-        return styleChanged || navigationChanged || hostWidthChanged
+        return sizingChanged
     }
 
     override func safeAreaInsetsDidChange() {
@@ -733,13 +787,16 @@ private struct NumberInputToolbarActionControl: UIViewRepresentable {
 
     func updateUIView(_ button: NumberInputToolbarButton, context: Context) {
         context.coordinator.action = action
-        button.isEnabled = enabled
-        button.accessibilityIdentifier = identifier
-        button.accessibilityLabel = accessibilityLabel
+        context.coordinator.appliedEnabled.apply(enabled) { button.isEnabled = $0 }
+        context.coordinator.appliedIdentifier.apply(identifier) { button.accessibilityIdentifier = $0 }
+        context.coordinator.appliedLabel.apply(accessibilityLabel) { button.accessibilityLabel = $0 }
     }
 
     final class Coordinator: NSObject {
         var action: () -> Void
+        var appliedEnabled = NumberInputLastApplied<Bool>()
+        var appliedIdentifier = NumberInputLastApplied<String>()
+        var appliedLabel = NumberInputLastApplied<String>()
 
         init(action: @escaping () -> Void) {
             self.action = action
@@ -753,5 +810,22 @@ private final class NumberInputToolbarButton: UIButton {
     override var intrinsicContentSize: CGSize { .zero }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize { size }
+}
+
+/// Performs a write only when its input differs from the last one written.
+///
+/// Every write in a representable's update path goes through one. SwiftUI re-runs `updateUIView`
+/// when Observation-tracked UIKit state it read there is written, and on iOS 27 a toolbar item's
+/// `accessibilityLabel` setter, under VoiceOver or UI automation, reads and writes such state even
+/// when the label is unchanged. A write repeated on every update therefore scheduled the next
+/// update: after an edit and a switch to dark the main thread spun at over 100% (2.5.0 round 2).
+struct NumberInputLastApplied<Value: Equatable> {
+    private var value: Value?
+
+    mutating func apply(_ next: Value, write: (Value) -> Void) {
+        guard next != value else { return }
+        value = next
+        write(next)
+    }
 }
 #endif

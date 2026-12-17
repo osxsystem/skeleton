@@ -35,6 +35,100 @@ final class NumberInputKeypadTests: XCTestCase {
 
     // MARK: - digits
 
+    /// Port of number-input 2.4.1's zero fix (`556a665`): a loaded zero is replaced by the first
+    /// digit, not extended, and survives a focus round trip without being cleared.
+    func testDigitsReplaceALoadedZeroWithoutClearingOnFocus() {
+        for locale in ["en-US", "vi-VN"] {
+            for precision in [0, 2] {
+                let s = makeState(locale: locale, significantDigits: precision, initialValue: 0.0)
+                let loadedText = s.rawText
+                XCTAssertEqual(s.value, 0.0)
+                s.onFocusChanged(false)
+                XCTAssertEqual(s.rawText, loadedText)
+                XCTAssertEqual(s.value, 0.0)
+                s.onFocusChanged(true)
+                XCTAssertTrue(s.digitEnabled)
+
+                [3, 9, 0, 0, 0, 0].forEach(s.pressDigit)
+
+                XCTAssertEqual(s.rawText, "390000", "\(locale), precision \(precision)")
+                XCTAssertEqual(s.value, 390000.0)
+            }
+        }
+    }
+
+    func testLeadingZeroPressesDoNotAccumulate() {
+        let s = makeState(significantDigits: 0, initialValue: 0.0)
+
+        for _ in 0..<3 { s.pressDigit(0) }
+        XCTAssertEqual(s.rawText, "0")
+        [3, 9, 0, 0, 0, 0].forEach(s.pressDigit)
+
+        XCTAssertEqual(s.displayText, "390,000")
+        XCTAssertEqual(s.value, 390000.0)
+    }
+
+    func testDecimalEntryFromALoadedZeroKeepsFractionZerosAndTheCap() {
+        for locale in ["en-US", "vi-VN"] {
+            let s = makeState(locale: locale, initialValue: 0.0)
+            let separator = s.decimalKeyLabel
+            XCTAssertTrue(s.decimalEnabled)
+
+            s.pressDecimalSeparator()
+            s.pressDigit(0)
+            XCTAssertEqual(s.rawText, "0\(separator)0")
+            XCTAssertTrue(s.digitEnabled)
+            s.pressDigit(5)
+            XCTAssertEqual(s.value, 0.05)
+            XCTAssertEqual(s.rawText, "0\(separator)05")
+            XCTAssertFalse(s.digitEnabled)
+            XCTAssertFalse(s.decimalEnabled)
+            s.pressDigit(9)
+            XCTAssertEqual(s.value, 0.05)
+        }
+    }
+
+    func testAZeroCanBeClearedAndReentered() {
+        let s = makeState(initialValue: 0.0)
+
+        s.clear()
+        XCTAssertNil(s.value)
+        XCTAssertEqual(s.rawText, "")
+        s.pressDigit(0)
+        s.pressDigit(5)
+
+        XCTAssertEqual(s.rawText, "5")
+        XCTAssertEqual(s.value, 5.0)
+    }
+
+    func testACommittedAndAnExternallyLoadedZeroCanBeReplaced() {
+        let s = makeState(initialValue: 12.0)
+        s.onFocusChanged(false)
+        s.syncExternalValue(0.0)
+        s.onFocusChanged(true)
+        s.pressDigit(0)
+        s.onFocusChanged(false)
+        XCTAssertEqual(s.rawText, "0.00")
+
+        s.onFocusChanged(true)
+        s.pressDigit(3)
+
+        XCTAssertEqual(s.rawText, "3")
+        XCTAssertEqual(s.value, 3.0)
+    }
+
+    func testZeroReplacementKeepsNonzeroAndSignedEditing() {
+        let s = makeState(significantDigits: 0, initialValue: 12.0)
+
+        s.pressDigit(3)
+        XCTAssertEqual(s.value, 123.0)
+        s.toggleSign()
+        s.pressDigit(4)
+
+        XCTAssertEqual(s.rawText, "-1234")
+        XCTAssertEqual(s.value, -1234.0)
+    }
+
     func testDigitsAppendInOrder() {
         let s = makeState()
 

@@ -18,14 +18,29 @@ public enum NumberInputPhase {
 /// `rawText` is **always ungrouped**, carrying this locale's decimal separator and nothing else.
 /// Grouping is applied for display only, at the field boundary, by
 /// ``LocaleNumberFormatter/formatLive(_:locale:)``.
+///
+/// Seeding with `initialText` instead of `initialValue` makes the state **text-bound** (2.5.0):
+/// `rawText` is the binding, and no `Double` stands between what a person typed and what
+/// ``commit()`` leaves. A value-bound state rewrites its buffer from `value` on commit, and a
+/// `Double` holds about fifteen significant digits, so `999999999999.999999` came back as
+/// `1000000000000.000000`. A text-bound commit only drops a trailing separator, adds a leading zero
+/// and pads to ``NumberInputConfig/minimumFractionDigits``. The seed text is kept exactly as given,
+/// even past the fraction cap, because the cap applies to keystrokes: a stored amount must open as
+/// it was stored.
 public final class NumberInputState: ObservableObject {
 
     public let config: NumberInputConfig
     private let formatter: any LocaleNumberFormatter
+    private let isTextBound: Bool
 
     @Published public private(set) var value: Double?
     @Published public private(set) var rawText: String
     @Published public private(set) var phase: NumberInputPhase = .idle
+
+    /// A zero the field was loaded or committed with is replaced by the first keypad digit rather
+    /// than extended, so `0.00` followed by 3 reads `3`, not `0.003`. Every change to it travels
+    /// with a change to a published property, so it needs no publisher of its own.
+    private var replaceZeroOnKeypadInput: Bool
 
     public init(
         formatter: any LocaleNumberFormatter = newLocaleNumberFormatter(),
@@ -34,17 +49,30 @@ public final class NumberInputState: ObservableObject {
     ) {
         self.formatter = formatter
         self.config = config
+        self.isTextBound = false
         let seed: Double? = {
             if !config.allowNegative, let v = initialValue, v < 0.0 { return 0.0 }
             return initialValue
         }()
         self.value = seed
-        self.rawText = NumberInputState.plain(
-            seed,
-            formatter: formatter,
-            significantDigits: config.significantDigits,
-            locale: config.locale
-        )
+        self.rawText = NumberInputState.plain(seed, formatter: formatter, config: config)
+        self.replaceZeroOnKeypadInput = seed == 0.0
+    }
+
+    /// Creates a text-bound state. `initialText` is canonical text, ungrouped and written with the
+    /// locale's decimal separator, and it is kept exactly as given.
+    public init(
+        formatter: any LocaleNumberFormatter = newLocaleNumberFormatter(),
+        initialText: String,
+        config: NumberInputConfig = NumberInputConfig()
+    ) {
+        self.formatter = formatter
+        self.config = config
+        self.isTextBound = true
+        let seed = NumberInputState.parse(initialText, formatter: formatter, locale: config.locale)
+        self.value = seed
+        self.rawText = initialText
+        self.replaceZeroOnKeypadInput = seed == 0.0
     }
 
     /// Distinguishes "not entered" from zero, which is what the placeholder renders.
@@ -73,13 +101,16 @@ public final class NumberInputState: ObservableObject {
 
     public func onTextChange(_ rawInput: String) {
         guard let newRawText = resolveInput(rawInput) else { return }
-        if exceedsFractionCap(newRawText) { return }
+        if exceedsFractionCap(newRawText), !isTextBoundDeletion(newRawText) { return }
         if repeatsDecimalSeparator(newRawText) { return }
+        if misplacesTextBoundMinus(newRawText) { return }
 
         let parsed = formatter.parse(newRawText, locale: config.locale)
         let next: Double?
         if newRawText.trimmingCharacters(in: .whitespaces).isEmpty {
             next = nil
+        } else if isTextBound {
+            next = parsed
         } else if let parsed {
             next = (!config.allowNegative && parsed < 0.0) ? value : parsed
         } else {
@@ -87,6 +118,7 @@ public final class NumberInputState: ObservableObject {
         }
         value = next
         rawText = newRawText
+        replaceZeroOnKeypadInput = false
         phase = .editing
     }
 
@@ -107,7 +139,7 @@ public final class NumberInputState: ObservableObject {
 
     public var digitEnabled: Bool {
         NumberInputKeypadRules.digitEnabled(
-            rawText: rawText,
+            rawText: keypadText,
             decimalSeparator: decimalKeyLabel,
             significantDigits: config.significantDigits
         )
@@ -115,7 +147,7 @@ public final class NumberInputState: ObservableObject {
 
     public var decimalEnabled: Bool {
         NumberInputKeypadRules.decimalEnabled(
-            rawText: rawText,
+            rawText: keypadText,
             decimalSeparator: decimalKeyLabel,
             significantDigits: config.significantDigits
         )
@@ -125,10 +157,9 @@ public final class NumberInputState: ObservableObject {
         NumberInputKeypadRules.backspaceEnabled(rawText: rawText)
     }
 
-    /// Append a digit. Ignored when the fraction is already full.
     public func pressDigit(_ digit: Int) {
         precondition((0...9).contains(digit), "digit must be in 0...9, got \(digit)")
-        onTextChange(rawText + String(digit))
+        onTextChange(keypadText == "0" ? String(digit) : keypadText + String(digit))
     }
 
     /// Append this locale's decimal separator.
@@ -137,8 +168,10 @@ public final class NumberInputState: ObservableObject {
     /// keypad is in-process and already knows the locale, so there is no device region to disagree
     /// with. The translation still runs and is a no-op, since the character already matches.
     public func pressDecimalSeparator() {
-        onTextChange(rawText + formatter.decimalSeparator(locale: config.locale))
+        onTextChange(keypadText + formatter.decimalSeparator(locale: config.locale))
     }
+
+    private var keypadText: String { replaceZeroOnKeypadInput ? "0" : rawText }
 
     /// Delete the last character — exactly one press per visible character, including the separator,
     /// so "1.5" goes to "1." and then to "1".
@@ -158,20 +191,29 @@ public final class NumberInputState: ObservableObject {
         guard config.allowNegative, let current = value else { return }
         let toggled = -current
         value = toggled
-        rawText = plain(toggled)
+        rawText = isTextBound ? flippedSign(rawText) : plain(toggled)
+        replaceZeroOnKeypadInput = toggled == 0.0
         phase = .editing
     }
 
     public func clear() {
         value = nil
         rawText = ""
+        replaceZeroOnKeypadInput = false
         phase = .editing
     }
 
-    /// Canonicalise `rawText` from `value` and return to Idle. The only place trailing zeros are
-    /// padded to the fixed fraction width.
+    /// Canonicalise `rawText` and return to Idle. A value-bound state rewrites it from `value`; a
+    /// text-bound state rewrites it by text, never through a `Double`. The only place fraction
+    /// zeros are padded.
     public func commit() {
-        rawText = plain(value)
+        if isTextBound {
+            rawText = committedText(rawText)
+            value = NumberInputState.parse(rawText, formatter: formatter, locale: config.locale)
+        } else {
+            rawText = plain(value)
+        }
+        replaceZeroOnKeypadInput = value == 0.0
         phase = .idle
     }
 
@@ -179,11 +221,25 @@ public final class NumberInputState: ObservableObject {
     /// is editing so an external push never clobbers an in-progress edit, and a no-op when the value
     /// already matches — which is what breaks the outward/inward binding loop.
     public func syncExternalValue(_ newValue: Double?) {
+        precondition(!isTextBound, "A text-bound state takes syncExternalText, not syncExternalValue")
         guard phase != .editing else { return }
         let next = clampToAllowed(newValue)
         guard next != value else { return }
         value = next
         rawText = plain(next)
+        replaceZeroOnKeypadInput = next == 0.0
+        phase = .idle
+    }
+
+    /// Re-seed a text-bound state from text pushed by the parent. Ignored while the user is editing,
+    /// and a no-op when the text already matches, which breaks the binding loop exactly as
+    /// ``syncExternalValue(_:)`` does. The text is taken as given, like `initialText`.
+    public func syncExternalText(_ text: String) {
+        precondition(isTextBound, "A value-bound state takes syncExternalValue, not syncExternalText")
+        guard phase != .editing, text != rawText else { return }
+        rawText = text
+        value = NumberInputState.parse(text, formatter: formatter, locale: config.locale)
+        replaceZeroOnKeypadInput = value == 0.0
         phase = .idle
     }
 
@@ -195,26 +251,81 @@ public final class NumberInputState: ObservableObject {
     }
 
     /// Canonical *ungrouped* text for a value: formatted to `significantDigits` with the locale's
-    /// decimal separator but no grouping separators.
+    /// decimal separator but no grouping separators, then trimmed of zeros past
+    /// ``NumberInputConfig/minimumFractionDigits`` when one is set.
     private func plain(_ value: Double?) -> String {
-        NumberInputState.plain(
-            value,
-            formatter: formatter,
-            significantDigits: config.significantDigits,
-            locale: config.locale
-        )
+        NumberInputState.plain(value, formatter: formatter, config: config)
     }
 
     private static func plain(
         _ value: Double?,
         formatter: any LocaleNumberFormatter,
-        significantDigits: Int,
-        locale: String
+        config: NumberInputConfig
     ) -> String {
         guard let value else { return "" }
-        let grouping = formatter.groupingSeparator(locale: locale)
-        let formatted = formatter.format(value, significantDigits: significantDigits, locale: locale)
-        return grouping.isEmpty ? formatted : formatted.replacingOccurrences(of: grouping, with: "")
+        let grouping = formatter.groupingSeparator(locale: config.locale)
+        let formatted = formatter.format(
+            value,
+            significantDigits: config.significantDigits,
+            locale: config.locale
+        )
+        let ungrouped = grouping.isEmpty
+            ? formatted
+            : formatted.replacingOccurrences(of: grouping, with: "")
+        guard let minimum = config.minimumFractionDigits else { return ungrouped }
+        return withoutFractionZeros(
+            past: minimum,
+            in: ungrouped,
+            decimalSeparator: formatter.decimalSeparator(locale: config.locale)
+        )
+    }
+
+    private static func parse(
+        _ text: String,
+        formatter: any LocaleNumberFormatter,
+        locale: String
+    ) -> Double? {
+        text.trimmingCharacters(in: .whitespaces).isEmpty ? nil : formatter.parse(text, locale: locale)
+    }
+
+    /// A deletion in a text-bound field passes the fraction cap, so a seed stored with more digits
+    /// than the cap allows can still be corrected one keystroke at a time. A value-bound buffer
+    /// never exceeds the cap, so it keeps 2.4.0's check unchanged.
+    private func isTextBoundDeletion(_ newRawText: String) -> Bool {
+        isTextBound && insertion(newRawText, rawText) == nil
+    }
+
+    /// A text-bound edit that adds characters may leave a minus only as the first character, and
+    /// only when negatives are allowed: "--", "12-3" and any minus in an unsigned field are refused.
+    /// A value-bound field keeps a misplaced minus as transient text, because its commit rewrites
+    /// the buffer from `value`; a text-bound commit keeps the text, so the text must stay a number.
+    /// A deletion always passes, so a negative seed in an unsigned field can still be erased one
+    /// keystroke at a time, through "-" to empty.
+    private func misplacesTextBoundMinus(_ newRawText: String) -> Bool {
+        guard isTextBound, insertion(newRawText, rawText) != nil,
+              let minus = newRawText.firstIndex(of: "-") else { return false }
+        if !config.allowNegative || minus != newRawText.startIndex { return true }
+        return newRawText.dropFirst().contains("-")
+    }
+
+    private func flippedSign(_ text: String) -> String {
+        text.hasPrefix("-") ? String(text.dropFirst()) : "-" + text
+    }
+
+    /// The text a text-bound commit leaves: `12.` becomes `12`, `.5` becomes `0.5`, and the
+    /// fraction is padded to ``NumberInputConfig/minimumFractionDigits``. Every typed digit stays,
+    /// and text with no digit left commits as empty.
+    private func committedText(_ text: String) -> String {
+        let decSep = formatter.decimalSeparator(locale: config.locale)
+        let sign = text.hasPrefix("-") ? "-" : ""
+        let unsigned = text.hasPrefix("-") ? String(text.dropFirst()) : text
+        let separator = decSep.isEmpty ? nil : unsigned.range(of: decSep)
+        let whole = separator.map { String(unsigned[..<$0.lowerBound]) } ?? unsigned
+        let fraction = separator.map { String(unsigned[$0.upperBound...]) } ?? ""
+        if whole.isEmpty && fraction.isEmpty { return "" }
+        let padding = max(0, config.committedFractionDigits - fraction.count)
+        let padded = fraction + String(repeating: "0", count: padding)
+        return sign + (whole.isEmpty ? "0" : whole) + (padded.isEmpty ? "" : decSep + padded)
     }
 
     /// Resolve an incoming buffer to canonical ungrouped text, or `nil` to reject the edit and leave
@@ -234,7 +345,11 @@ public final class NumberInputState: ObservableObject {
                 decimalSeparator: decSep,
                 groupingSeparator: formatter.groupingSeparator(locale: config.locale)
             ) else { return nil }
-            return dropRedundantFractionZeros(interpreted, decSep)
+            return NumberInputState.withoutFractionZeros(
+                past: config.significantDigits,
+                in: interpreted,
+                decimalSeparator: decSep
+            )
         }
 
         if let inserted, !isNumericKeystroke(inserted.text, decSep) { return nil }
@@ -259,8 +374,9 @@ public final class NumberInputState: ObservableObject {
         return decimalKeyCandidates.contains(inserted) || inserted == decimalSeparator
     }
 
-    /// Drop fraction digits past `significantDigits` while they are zeros, and the separator too if
-    /// nothing is left after it.
+    /// Drop fraction digits past `keep` while they are zeros, and the separator too if nothing is
+    /// left after it. A paste keeps `significantDigits`; a value-bound commit keeps
+    /// ``NumberInputConfig/minimumFractionDigits``, so `2.500000` from the formatter reads `2.50`.
     ///
     /// A number that arrives whole carries the precision of wherever it was copied from, which need
     /// not match this field's. `1.500` pasted into a two-digit field would otherwise be refused for
@@ -268,14 +384,20 @@ public final class NumberInputState: ObservableObject {
     ///
     /// Only zeros are dropped. Trimming `1.567` to `1.56` would change the value the user supplied,
     /// so that still fails the cap and is rejected, visibly.
-    private func dropRedundantFractionZeros(_ text: String, _ decimalSeparator: String) -> String {
+    private static func withoutFractionZeros(
+        past keep: Int,
+        in text: String,
+        decimalSeparator: String
+    ) -> String {
+        guard !decimalSeparator.isEmpty, let decRange = text.range(of: decimalSeparator) else {
+            return text
+        }
         let chars = Array(text)
-        guard let decRange = text.range(of: decimalSeparator) else { return text }
         let decIdx = text.distance(from: text.startIndex, to: decRange.lowerBound)
         let fractionStart = decIdx + decimalSeparator.count
 
         var end = chars.count
-        while end - fractionStart > config.significantDigits && chars[end - 1] == "0" { end -= 1 }
+        while end - fractionStart > keep && chars[end - 1] == "0" { end -= 1 }
         return end == fractionStart ? String(chars[0..<decIdx]) : String(chars[0..<end])
     }
 

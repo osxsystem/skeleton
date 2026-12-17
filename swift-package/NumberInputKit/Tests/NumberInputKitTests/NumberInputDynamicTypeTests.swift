@@ -50,7 +50,10 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         XCTAssertEqual(largerPreference, supportedMaximum, accuracy: 0.01)
     }
 
-    func testMountedConsumerKeyScalesWithoutClippingAndKeepsHitTarget() {
+    func testMountedConsumerKeyScalesWithoutClippingAndKeepsHitTarget() throws {
+        guard #available(iOS 16.0, *) else {
+            throw XCTSkip("ImageRenderer, which draws the key's glyph, needs iOS 16")
+        }
         let regular = renderKey(dynamicTypeSize: .large)
         let accessible = renderKey(dynamicTypeSize: .accessibility2)
 
@@ -281,6 +284,7 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         window.rootViewController = nil
     }
 
+    @available(iOS 16.0, *)
     private func renderKey(dynamicTypeSize: DynamicTypeSize) -> RenderedKey {
         let keyStyle = NumberInputKeyStyle(
             backgroundColor: .white,
@@ -316,37 +320,57 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         host.view.backgroundColor = .white
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        waitForNextMainTurn()
-
-        let result = RenderedKey(
-            viewSize: host.view.bounds.size,
-            inkBounds: darkPixelBounds(in: host.view)
-        )
+        let viewSize = host.view.bounds.size
         window.isHidden = true
         window.rootViewController = nil
-        return result
+
+        let inkBounds = drawnInkBounds(of: key, in: viewSize)
+        if inkBounds == nil { XCTFail("Rendered key had no visible glyph") }
+        return RenderedKey(viewSize: viewSize, inkBounds: inkBounds ?? .zero)
     }
 
-    private func darkPixelBounds(in view: UIView) -> CGRect {
-        let width = Int(view.bounds.width)
-        let height = Int(view.bounds.height)
-        var pixels = [UInt8](repeating: 255, count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            XCTFail("Could not create rendered-key bitmap")
-            return .zero
+    /// Draws the key with SwiftUI's own renderer, in the key's coordinates. On the simulator a test
+    /// window's `drawHierarchy` gets "Render server returned error" and draws nothing, and
+    /// `layer.render(in:)` draws no SwiftUI text, so either reads a drawn key as blank. The canvas
+    /// has a margin around the key, so a glyph drawn past the key's edge counts as clipped.
+    @available(iOS 16.0, *)
+    private func drawnInkBounds<Key: View>(of key: Key, in size: CGSize) -> CGRect? {
+        let margin: CGFloat = 16
+        let renderer = ImageRenderer(
+            content: key
+                .frame(width: size.width, height: size.height)
+                .padding(margin)
+                .background(Color.white)
+        )
+        renderer.scale = 1
+        guard let image = renderer.cgImage else {
+            XCTFail("ImageRenderer drew no image of the key")
+            return nil
         }
-        context.setFillColor(UIColor.white.cgColor)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        view.layer.render(in: context)
+        return darkPixelBounds(in: image)?.offsetBy(dx: -margin, dy: -margin)
+    }
+
+    private func darkPixelBounds(in image: CGImage) -> CGRect? {
+        let width = image.width
+        let height = image.height
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else {
+            XCTFail("Could not create rendered-key bitmap")
+            return nil
+        }
 
         var minimumX = width
         var minimumY = height
@@ -366,10 +390,7 @@ final class NumberInputDynamicTypeTests: XCTestCase {
                 }
             }
         }
-        guard maximumX >= minimumX, maximumY >= minimumY else {
-            XCTFail("Rendered key had no visible glyph")
-            return .zero
-        }
+        guard maximumX >= minimumX, maximumY >= minimumY else { return nil }
         return CGRect(
             x: minimumX,
             y: minimumY,
@@ -388,12 +409,6 @@ final class NumberInputDynamicTypeTests: XCTestCase {
         allButtons(in: view).filter {
             $0.accessibilityIdentifier?.hasPrefix("numberInput.toolbar.") == true
         }
-    }
-
-    private func waitForNextMainTurn() {
-        var completed = false
-        DispatchQueue.main.async { completed = true }
-        waitUntil("next main run-loop turn") { completed }
     }
 
     private func waitUntil(

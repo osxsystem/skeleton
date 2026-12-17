@@ -10,6 +10,47 @@ Each entry will call them out under **Changed** or **Removed**.
 
 ## [Unreleased]
 
+## [2.5.0] - Unreleased
+
+A field bound to a `Double` behaves as in 2.4.0, except for the keypad fix below.
+
+### Added
+
+- `NumberInputField(text:)`, a binding to canonical decimal text. The commit
+  never goes through a `Double`: it drops a trailing separator, adds a leading
+  zero, pads to `minimumFractionDigits` and keeps every typed digit, so
+  `999999999999.999999` and `0.0825` survive Done. The bound text opens as
+  given, even past `significantDigits`; the cap applies to keystrokes, and
+  deleting always works. A minus is accepted only first and only when negatives
+  are allowed.
+- `NumberInputState(initialText:config:)` and `syncExternalText(_:)` for a
+  hoisted text-bound state.
+- `NumberInputConfig.minimumFractionDigits`, `0...significantDigits`. A
+  value-bound field trims its formatter's zeros down to it (`2.50`, not
+  `2.500000`). `nil` keeps the 2.4.0 fixed width.
+
+### Fixed
+
+- The built-in keypad replaces a loaded or committed zero with the first digit
+  instead of extending it (`0.00` then 3 reads `3`), as number-input 2.4.1 does.
+- A value or text the parent sets while the field is idle now shows in the
+  field. It reached the field's state but not the `UITextField`, which kept the
+  old text until some other update; 2.4.0 has the same fault for `value`.
+- An appearance change no longer spins the main thread. Every refresh of the
+  field reassigned its content insets and invalidated its intrinsic size, and
+  after a switch to dark that kept SwiftUI's layout and the field updating each
+  other at over 100% CPU. The insets now invalidate the size only when they
+  change.
+- An appearance change after an edit no longer spins the main thread either.
+  Every refresh of the field rewrote its toolbar's labels, colours and enabled
+  states. With VoiceOver or UI automation running on iOS 27, setting a toolbar
+  item's label schedules another SwiftUI refresh even when the label is
+  unchanged, so the field and SwiftUI refreshed each other at over 100% CPU.
+  The field, its toolbar and the keypad's controls now write only what changed,
+  and the keypad is rebuilt only when its style, width or Previous and Next
+  change, or when it has a leading accessory. 2.4.0 writes its toolbar the same
+  way.
+
 ## [2.4.0] - 2026-09-03
 
 ### Added
@@ -75,6 +116,7 @@ from the KMP skeleton repo. No dependency on Kotlin/Native or `SkeletonKit.xcfra
 
 - iOS 16+
 
-[Unreleased]: https://github.com/osxsystem/NumberInputKit/compare/2.4.0...HEAD
+[Unreleased]: https://github.com/osxsystem/NumberInputKit/compare/2.5.0...HEAD
+[2.5.0]: https://github.com/osxsystem/NumberInputKit/compare/2.4.0...2.5.0
 [2.4.0]: https://github.com/osxsystem/NumberInputKit/compare/0.1.0...2.4.0
 [0.1.0]: https://github.com/osxsystem/NumberInputKit/releases/tag/0.1.0
