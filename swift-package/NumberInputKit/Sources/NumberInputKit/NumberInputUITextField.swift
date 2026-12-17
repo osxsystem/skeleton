@@ -7,7 +7,7 @@ import UIKit
 /// the native toolbar nor the hosted keypad is rebuilt as SwiftUI refreshes the representable.
 struct NumberInputUITextField: UIViewRepresentable {
     let state: NumberInputState
-    @Binding var value: Double?
+    let binding: NumberInputBinding
     @Binding var focused: Bool
     let style: NumberInputStyle
     let isEnabled: Bool
@@ -49,18 +49,20 @@ struct NumberInputUITextField: UIViewRepresentable {
         private var signItem: UIBarButtonItem?
         private var doneItem: UIBarButtonItem?
         private var keypadView: NumberInputKeypadView?
-        private var valueSubscription: AnyCancellable?
+        private var bindingSubscriptions: [AnyCancellable] = []
         private var pendingFocusUpdate: Bool?
 
         init(_ parent: NumberInputUITextField) {
             self.parent = parent
             super.init()
-            valueSubscription = parent.state.$value
-                .dropFirst()
-                .sink { [weak self] newValue in
-                    guard let self, self.parent.value != newValue else { return }
-                    self.parent.value = newValue
-                }
+            bindingSubscriptions = [
+                parent.state.$value
+                    .dropFirst()
+                    .sink { [weak self] newValue in self?.parent.binding.publish(value: newValue) },
+                parent.state.$rawText
+                    .dropFirst()
+                    .sink { [weak self] newText in self?.parent.binding.publish(text: newText) }
+            ]
         }
 
         func configure(_ textField: NumberInputNativeTextField) {
